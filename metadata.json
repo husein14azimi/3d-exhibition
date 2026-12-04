@@ -1,0 +1,6 @@
+{
+  "name": "Forma Expo 2026",
+  "description": "Mobile-first low-poly 3D conference exhibition with interactive booths and live virtual attendee navigation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
