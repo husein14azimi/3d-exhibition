@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { BoothSpec, HALL_BOUNDS } from './expo-data';
+import {
+  assetUrl,
+  BoothBannerSlot,
+  BoothSpec,
+  HALL_BOUNDS,
+  SubBoothSpec,
+} from './expo-data';
 import { CrowdAgentState } from './navigation';
 
 export interface BuiltBooth {
@@ -9,7 +15,8 @@ export interface BuiltBooth {
   hitProxy: THREE.Mesh;
   beaconRing: THREE.Mesh;
   spotMesh: THREE.Mesh;
-  signMaterial: THREE.MeshStandardMaterial;
+  disposables: Array<{ dispose: () => void }>;
+  videoElements: HTMLVideoElement[];
 }
 
 export interface BuiltHall {
@@ -57,15 +64,14 @@ function createFloorGridTexture(maxAnisotropy: number): THREE.CanvasTexture {
     ctx.fillStyle = '#E8ECF1';
     ctx.fillRect(0, 0, size, size);
 
-    // Subtle terrazzo-like architectural concrete specks
     for (let i = 0; i < 240; i++) {
       const rx = (Math.sin(i * 78.233) * 0.5 + 0.5) * size;
       const ry = (Math.cos(i * 45.164) * 0.5 + 0.5) * size;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(148, 163, 184, 0.14)' : 'rgba(255, 255, 255, 0.32)';
+      ctx.fillStyle =
+        i % 2 === 0 ? 'rgba(148, 163, 184, 0.14)' : 'rgba(255, 255, 255, 0.32)';
       ctx.fillRect(rx, ry, 2, 2);
     }
 
-    // Crisp architectural tile seams
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
     ctx.lineWidth = 2;
     const step = size / 4;
@@ -90,98 +96,283 @@ function createFloorGridTexture(maxAnisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-function createBoothSignTexture(
-  booth: BoothSpec,
-  maxAnisotropy: number
-): THREE.CanvasTexture {
-  const w = 512;
-  const h = 160;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#0F172A';
-    ctx.fillRect(0, 0, w, h);
-
-    // Accent strip
-    ctx.fillStyle = booth.accentHex;
-    ctx.fillRect(0, 0, 22, h);
-    ctx.fillRect(0, h - 8, w, 8);
-
-    // Booth code badge area
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-    ctx.fillRect(42, 34, 88, 92);
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 42px system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(booth.code, 86, 82);
-
-    // Booth name & zone
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = '700 34px system-ui, -apple-system, sans-serif';
-    ctx.fillText(booth.name, 152, 64, 336);
-
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '500 20px system-ui, -apple-system, sans-serif';
-    ctx.fillText(booth.zone, 152, 108, 336);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
+function loadImageTexture(
+  src: string,
+  maxAnisotropy: number,
+  onLoaded: (tex: THREE.Texture) => void,
+  disposables: Array<{ dispose: () => void }>
+) {
+  const loader = new THREE.TextureLoader();
+  loader.load(assetUrl(src), (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAnisotropy;
+    disposables.push(tex);
+    onLoaded(tex);
+  });
 }
 
-function createKeynoteScreenTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const w = 512;
-  const h = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const grad = ctx.createLinearGradient(0, 0, w, h);
-    grad.addColorStop(0, '#0F172A');
-    grad.addColorStop(1, '#1E293B');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-
-    // Geometric low-poly motif on stage screen
-    ctx.fillStyle = '#E11D48';
-    ctx.beginPath();
-    ctx.moveTo(48, 200);
-    ctx.lineTo(130, 62);
-    ctx.lineTo(205, 200);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
-    ctx.beginPath();
-    ctx.moveTo(130, 62);
-    ctx.lineTo(235, 110);
-    ctx.lineTo(205, 200);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = '700 32px system-ui, -apple-system, sans-serif';
-    ctx.fillText('FORMA EXPO 2026', 240, 104);
-
-    ctx.fillStyle = '#CBD5E1';
-    ctx.font = '500 20px system-ui, -apple-system, sans-serif';
-    ctx.fillText('Spatial Systems & Architecture', 240, 142);
-
-    ctx.fillStyle = '#FDA4AF';
-    ctx.font = '600 18px system-ui, -apple-system, sans-serif';
-    ctx.fillText('KEYNOTE STAGE · LIVE SESSION', 240, 182);
+function buildBannerMesh(
+  slot: BoothBannerSlot,
+  accentHex: string,
+  maxAnisotropy: number,
+  disposables: Array<{ dispose: () => void }>,
+  videoElements: HTMLVideoElement[]
+): THREE.Group {
+  const bannerGroup = new THREE.Group();
+  bannerGroup.position.set(slot.offset[0], slot.offset[1], slot.offset[2]);
+  if (slot.rotationY) {
+    bannerGroup.rotation.y = slot.rotationY;
   }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
+
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.35,
+    metalness: 0.6,
+    flatShading: true,
+  });
+  const silverMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.28,
+    metalness: 0.72,
+    flatShading: true,
+  });
+  disposables.push(frameMat, silverMat);
+
+  const screenGeo = new THREE.PlaneGeometry(slot.width, slot.height);
+  const screenMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.35,
+    metalness: 0.05,
+    emissive: 0x0f172a,
+    emissiveIntensity: slot.mediaType === 'video' ? 0.22 : 0.08,
+  });
+  disposables.push(screenGeo, screenMat);
+
+  if (slot.mediaType === 'video') {
+    // Load optional fallback image first so monitor never renders blank while video buffers
+    if (slot.fallbackSrc) {
+      loadImageTexture(
+        slot.fallbackSrc,
+        maxAnisotropy,
+        (tex) => {
+          if (!screenMat.map) {
+            screenMat.map = tex;
+            screenMat.color.setHex(0xffffff);
+            screenMat.needsUpdate = true;
+          }
+        },
+        disposables
+      );
+    }
+
+    const video = document.createElement('video');
+    video.src = assetUrl(slot.src);
+    video.loop = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    video.preload = 'auto';
+    video.crossOrigin = 'anonymous';
+    videoElements.push(video);
+
+    const activateVideoTex = () => {
+      const vTex = new THREE.VideoTexture(video);
+      vTex.colorSpace = THREE.SRGBColorSpace;
+      vTex.minFilter = THREE.LinearFilter;
+      vTex.magFilter = THREE.LinearFilter;
+      disposables.push(vTex);
+      screenMat.map = vTex;
+      screenMat.color.setHex(0xffffff);
+      screenMat.emissiveIntensity = 0.28;
+      screenMat.needsUpdate = true;
+    };
+
+    video.addEventListener('loadeddata', activateVideoTex, { once: true });
+    video.play().catch(() => {
+      // Retried automatically on first user gesture
+    });
+  } else {
+    loadImageTexture(
+      slot.src,
+      maxAnisotropy,
+      (tex) => {
+        screenMat.map = tex;
+        screenMat.color.setHex(0xffffff);
+        screenMat.needsUpdate = true;
+      },
+      disposables
+    );
+  }
+
+  const face = new THREE.Mesh(screenGeo, screenMat);
+
+  if (slot.kind === 'standee') {
+    // Physical roll-up cassette base + rear support pole + graphic sheet
+    const baseGeo = new THREE.BoxGeometry(slot.width + 0.14, 0.1, 0.26);
+    const baseMesh = new THREE.Mesh(baseGeo, silverMat);
+    baseMesh.position.set(0, -slot.height / 2 - 0.05, 0);
+    baseMesh.castShadow = true;
+
+    const poleGeo = new THREE.CylinderGeometry(0.025, 0.025, slot.height + 0.06, 6);
+    const poleMesh = new THREE.Mesh(poleGeo, silverMat);
+    poleMesh.position.set(0, 0, -0.04);
+
+    const topBarGeo = new THREE.BoxGeometry(slot.width + 0.06, 0.05, 0.05);
+    const topBar = new THREE.Mesh(topBarGeo, frameMat);
+    topBar.position.set(0, slot.height / 2 + 0.025, 0);
+
+    const backGeo = new THREE.PlaneGeometry(slot.width, slot.height);
+    const backPlane = new THREE.Mesh(backGeo, silverMat);
+    backPlane.rotation.y = Math.PI;
+    backPlane.position.z = -0.01;
+
+    disposables.push(baseGeo, poleGeo, topBarGeo, backGeo);
+    bannerGroup.add(baseMesh, poleMesh, topBar, face, backPlane);
+  } else if (slot.kind === 'hanging_flag') {
+    // Double-sided suspended banner with top & bottom weighted rods
+    const rodGeo = new THREE.CylinderGeometry(0.03, 0.03, slot.width + 0.16, 6);
+    rodGeo.rotateZ(Math.PI / 2);
+    const topRod = new THREE.Mesh(rodGeo, frameMat);
+    topRod.position.y = slot.height / 2 + 0.03;
+    const botRod = new THREE.Mesh(rodGeo, frameMat);
+    botRod.position.y = -slot.height / 2 - 0.03;
+
+    const cableGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.9, 4);
+    const c1 = new THREE.Mesh(cableGeo, silverMat);
+    c1.position.set(-slot.width * 0.35, slot.height / 2 + 0.45, 0);
+    const c2 = new THREE.Mesh(cableGeo, silverMat);
+    c2.position.set(slot.width * 0.35, slot.height / 2 + 0.45, 0);
+
+    const backFace = new THREE.Mesh(screenGeo, screenMat);
+    backFace.rotation.y = Math.PI;
+    backFace.position.z = -0.012;
+    face.position.z = 0.012;
+
+    disposables.push(rodGeo, cableGeo);
+    bannerGroup.add(topRod, botRod, c1, c2, face, backFace);
+  } else if (slot.kind === 'video_wall' || slot.kind === 'counter_monitor') {
+    // Sleek bezel chassis + stand arm for counter monitor
+    const bezelDepth = slot.kind === 'video_wall' ? 0.16 : 0.07;
+    const bezelPad = slot.kind === 'video_wall' ? 0.24 : 0.09;
+    const chassisGeo = new THREE.BoxGeometry(
+      slot.width + bezelPad,
+      slot.height + bezelPad,
+      bezelDepth
+    );
+    const chassis = new THREE.Mesh(chassisGeo, frameMat);
+    chassis.position.z = -bezelDepth / 2 - 0.01;
+    chassis.castShadow = true;
+    disposables.push(chassisGeo);
+
+    if (slot.kind === 'counter_monitor') {
+      const standGeo = new THREE.BoxGeometry(0.1, 0.28, 0.1);
+      const stand = new THREE.Mesh(standGeo, silverMat);
+      stand.position.set(0, -slot.height / 2 - 0.14, -0.05);
+      const footGeo = new THREE.BoxGeometry(0.32, 0.03, 0.24);
+      const foot = new THREE.Mesh(footGeo, frameMat);
+      foot.position.set(0, -slot.height / 2 - 0.28, -0.02);
+      disposables.push(standGeo, footGeo);
+      bannerGroup.add(stand, foot);
+    }
+
+    // Subtle accent status strip on monitor bezel bottom
+    const stripGeo = new THREE.BoxGeometry(slot.width * 0.3, 0.025, 0.02);
+    const stripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(accentHex) });
+    const strip = new THREE.Mesh(stripGeo, stripMat);
+    strip.position.set(0, -slot.height / 2 - bezelPad * 0.35, 0.01);
+    disposables.push(stripGeo, stripMat);
+
+    bannerGroup.add(chassis, face, strip);
+  } else {
+    // Fascia, backwall_full, backwall_center
+    if (slot.kind === 'backwall_center' || slot.kind === 'backwall_full') {
+      const backingGeo = new THREE.BoxGeometry(slot.width + 0.12, slot.height + 0.12, 0.05);
+      const backing = new THREE.Mesh(backingGeo, frameMat);
+      backing.position.z = -0.03;
+      disposables.push(backingGeo);
+      bannerGroup.add(backing);
+    }
+    bannerGroup.add(face);
+  }
+
+  return bannerGroup;
+}
+
+function buildSubBooth(
+  sub: SubBoothSpec,
+  baseHeight: number,
+  maxAnisotropy: number,
+  disposables: Array<{ dispose: () => void }>
+): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(sub.offset[0], baseHeight, sub.offset[1]);
+
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(sub.accentHex),
+    roughness: 0.32,
+    metalness: 0.2,
+    flatShading: true,
+  });
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.72,
+    metalness: 0.06,
+    flatShading: true,
+  });
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.4,
+    metalness: 0.55,
+    flatShading: true,
+  });
+  disposables.push(accentMat, bodyMat, darkMat);
+
+  // Inner sub-booth carpet tile
+  const padGeo = new THREE.BoxGeometry(sub.size.width, 0.06, sub.size.depth);
+  const pad = new THREE.Mesh(padGeo, accentMat);
+  pad.position.y = 0.03;
+  g.add(pad);
+
+  // Rear partition + side mini-poles
+  const wallH = 2.05;
+  const wallGeo = new THREE.BoxGeometry(sub.size.width - 0.12, wallH, 0.1);
+  const wall = new THREE.Mesh(wallGeo, bodyMat);
+  wall.position.set(0, wallH / 2 + 0.06, -sub.size.depth / 2 + 0.08);
+  g.add(wall);
+
+  // Mini fascia overhead header with sub-booth owner image
+  const signGeo = new THREE.PlaneGeometry(sub.size.width - 0.16, 0.42);
+  const signMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.35,
+    emissive: 0x0f172a,
+    emissiveIntensity: 0.1,
+  });
+  loadImageTexture(
+    sub.bannerSrc,
+    maxAnisotropy,
+    (tex) => {
+      signMat.map = tex;
+      signMat.color.setHex(0xffffff);
+      signMat.needsUpdate = true;
+    },
+    disposables
+  );
+  const sign = new THREE.Mesh(signGeo, signMat);
+  sign.position.set(0, wallH + 0.22, -sub.size.depth / 2 + 0.14);
+  g.add(sign);
+
+  // Mini demo counter + miniature geometric prop
+  const counterGeo = new THREE.BoxGeometry(0.95, 0.72, 0.42);
+  const counter = new THREE.Mesh(counterGeo, darkMat);
+  counter.position.set(0, 0.42, 0.25);
+  const propGeo = new THREE.OctahedronGeometry(0.18, 0);
+  const prop = new THREE.Mesh(propGeo, accentMat);
+  prop.position.set(0, 0.96, 0.25);
+  g.add(counter, prop);
+
+  disposables.push(padGeo, wallGeo, signGeo, signMat, counterGeo, propGeo);
+  return g;
 }
 
 export function buildExhibitionHall(maxAnisotropy: number): BuiltHall {
@@ -208,7 +399,7 @@ export function buildExhibitionHall(maxAnisotropy: number): BuiltHall {
   group.add(floorMesh);
   disposables.push(floorGeo, floorMat);
 
-  // 2. Central promenade inlaid runner (offset Y +0.02 with polygonOffset)
+  // 2. Central promenade inlaid runner
   const runnerGeo = new THREE.PlaneGeometry(5.6, 30, 1, 1);
   runnerGeo.rotateX(-Math.PI / 2);
   const runnerMat = new THREE.MeshStandardMaterial({
@@ -225,7 +416,7 @@ export function buildExhibitionHall(maxAnisotropy: number): BuiltHall {
   group.add(runner);
   disposables.push(runnerGeo, runnerMat);
 
-  // 3. Perimeter architectural gallery balustrades (low 1.35m height so orbiting camera is never occluded)
+  // 3. Perimeter architectural gallery balustrades
   const wallMat = new THREE.MeshStandardMaterial({
     color: 0xf1f5f9,
     roughness: 0.82,
@@ -245,7 +436,6 @@ export function buildExhibitionHall(maxAnisotropy: number): BuiltHall {
   northWall.receiveShadow = true;
   group.add(northWall);
 
-  // Split South curb leaving an open central entrance promenade
   const southWingW = (hallW - 10) / 2;
   const southWingGeo = new THREE.BoxGeometry(southWingW, curbH, 0.55);
   const southLeft = new THREE.Mesh(southWingGeo, wallMat);
@@ -262,7 +452,7 @@ export function buildExhibitionHall(maxAnisotropy: number): BuiltHall {
   group.add(westWall, eastWall);
   disposables.push(northWallGeo, southWingGeo, sideWallGeo);
 
-  // 4. Overhead architectural skylight trusses (high 11.5m portal frames so view to stage stays clear)
+  // 4. Overhead architectural skylight trusses
   const trussColGeo = new THREE.BoxGeometry(0.5, 11.5, 0.5);
   const trussBeamGeo = new THREE.BoxGeometry(hallW - 2, 0.42, 0.5);
   disposables.push(trussColGeo, trussBeamGeo);
@@ -278,7 +468,7 @@ export function buildExhibitionHall(maxAnisotropy: number): BuiltHall {
     group.add(leftCol, rightCol, topBeam);
   }
 
-  // 5. Open South Entrance Pylons (no overhead crossbar blocking camera)
+  // 5. Open South Entrance Pylons
   const pylonMat = new THREE.MeshStandardMaterial({
     color: 0x0284c7,
     roughness: 0.3,
@@ -288,28 +478,28 @@ export function buildExhibitionHall(maxAnisotropy: number): BuiltHall {
   const archColGeo = new THREE.BoxGeometry(0.55, 3.6, 0.55);
   const pylonCapGeo = new THREE.BoxGeometry(0.65, 0.22, 0.65);
   const archLeft = new THREE.Mesh(archColGeo, trimMat);
-  archLeft.position.set(-4.8, 1.8, 20.5);
+  archLeft.position.set(-4.8, 1.8, 21.0);
   const archRight = new THREE.Mesh(archColGeo, trimMat);
-  archRight.position.set(4.8, 1.8, 20.5);
+  archRight.position.set(4.8, 1.8, 21.0);
   const capLeft = new THREE.Mesh(pylonCapGeo, pylonMat);
-  capLeft.position.set(-4.8, 3.7, 20.5);
+  capLeft.position.set(-4.8, 3.7, 21.0);
   const capRight = new THREE.Mesh(pylonCapGeo, pylonMat);
-  capRight.position.set(4.8, 3.7, 20.5);
+  capRight.position.set(4.8, 3.7, 21.0);
   group.add(archLeft, archRight, capLeft, capRight);
   disposables.push(archColGeo, pylonCapGeo, pylonMat);
 
   // 6. InstancedMesh low-poly architectural planters along promenade
   const planterLocations = [
-    { x: -3.5, z: 15 },
-    { x: 3.5, z: 15 },
-    { x: -3.5, z: 9.5 },
-    { x: 3.5, z: 9.5 },
-    { x: -3.5, z: -2 },
-    { x: 3.5, z: -2 },
-    { x: -11, z: 16 },
-    { x: 11, z: 16 },
-    { x: -11, z: -15 },
-    { x: 11, z: -15 },
+    { x: -3.6, z: 15.5 },
+    { x: 3.6, z: 15.5 },
+    { x: -3.6, z: 10.0 },
+    { x: 3.6, z: 10.0 },
+    { x: -3.6, z: -2.0 },
+    { x: 3.6, z: -2.0 },
+    { x: -10.5, z: 17.0 },
+    { x: 10.5, z: 17.0 },
+    { x: -10.5, z: -15.5 },
+    { x: 10.5, z: -15.5 },
   ];
 
   const potGeo = new THREE.CylinderGeometry(0.55, 0.42, 0.7, 6);
@@ -388,8 +578,7 @@ function buildSculpture(
   booth: BoothSpec,
   accentMat: THREE.MeshStandardMaterial,
   metalMat: THREE.MeshStandardMaterial,
-  darkMat: THREE.MeshStandardMaterial,
-  maxAnisotropy: number
+  darkMat: THREE.MeshStandardMaterial
 ): THREE.Group {
   const sc = new THREE.Group();
   const whiteMat = new THREE.MeshStandardMaterial({
@@ -483,23 +672,23 @@ function buildSculpture(
     }
 
     case 'concept_vehicle': {
-      const turntable = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.6, 0.22, 8), darkMat);
+      const turntable = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 1.85, 0.22, 8), darkMat);
       turntable.position.y = 0.11;
       const car = new THREE.Group();
       car.position.y = 0.22;
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.42, 2.3), accentMat);
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.44, 2.5), accentMat);
       hull.position.y = 0.38;
-      const cabin = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.68, 0.44, 4), darkMat);
+      const cabin = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.72, 0.46, 4), darkMat);
       cabin.rotation.y = Math.PI / 4;
       cabin.scale.set(0.95, 1, 1.45);
-      cabin.position.set(0, 0.76, -0.05);
-      const wheelGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.18, 6);
+      cabin.position.set(0, 0.78, -0.05);
+      const wheelGeo = new THREE.CylinderGeometry(0.25, 0.25, 0.18, 6);
       wheelGeo.rotateZ(Math.PI / 2);
       const wheelOffsets = [
-        [-0.62, 0.24, 0.72],
-        [0.62, 0.24, 0.72],
-        [-0.62, 0.24, -0.72],
-        [0.62, 0.24, -0.72],
+        [-0.68, 0.25, 0.78],
+        [0.68, 0.25, 0.78],
+        [-0.68, 0.25, -0.78],
+        [0.68, 0.25, -0.78],
       ];
       for (const [wx, wy, wz] of wheelOffsets) {
         const w = new THREE.Mesh(wheelGeo, metalMat);
@@ -514,80 +703,74 @@ function buildSculpture(
 
     case 'server_monolith': {
       const towerOffsets = [
-        [-0.65, 1.85, 0],
-        [0, 2.35, -0.25],
-        [0.65, 1.65, 0.1],
+        [-0.65, 1.85, 0.55],
+        [0, 2.35, 0.3],
+        [0.65, 1.65, 0.65],
       ];
       towerOffsets.forEach(([tx, th, tz], idx) => {
         const tower = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.36, 0.4, th, 6),
+          new THREE.CylinderGeometry(0.32, 0.36, th, 6),
           idx === 1 ? darkMat : metalMat
         );
         tower.position.set(tx, th / 2, tz);
-        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.14, 6), accentMat);
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.14, 6), accentMat);
         cap.position.set(tx, th + 0.07, tz);
         sc.add(tower, cap);
       });
       const floatPrism = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), accentMat);
-      floatPrism.position.set(0, 2.85, -0.25);
+      floatPrism.position.set(0, 2.85, 0.3);
       sc.userData.spinner = floatPrism;
       sc.add(floatPrism);
       break;
     }
 
     case 'acoustic_poly': {
-      const stand = new THREE.Mesh(new THREE.ConeGeometry(0.5, 1.0, 6), darkMat);
-      stand.position.y = 0.5;
-      const core = new THREE.Mesh(new THREE.DodecahedronGeometry(0.62, 0), accentMat);
-      core.position.y = 1.55;
-      const baffle = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.08, 4, 8), whiteMat);
-      baffle.position.y = 1.55;
+      const stand = new THREE.Mesh(new THREE.ConeGeometry(0.45, 0.95, 6), darkMat);
+      stand.position.y = 0.475;
+      const core = new THREE.Mesh(new THREE.DodecahedronGeometry(0.56, 0), accentMat);
+      core.position.y = 1.45;
+      const baffle = new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.07, 4, 8), whiteMat);
+      baffle.position.y = 1.45;
       sc.userData.spinner = core;
       sc.add(stand, core, baffle);
       break;
     }
 
     case 'design_totem': {
-      const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.55, 0.95), darkMat);
-      b1.position.y = 0.275;
-      const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.72, 0.72), whiteMat);
-      b2.position.y = 0.92;
+      const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.52, 0.9), darkMat);
+      b1.position.y = 0.26;
+      const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.68, 0.68), whiteMat);
+      b2.position.y = 0.88;
       b2.rotation.y = Math.PI / 5;
-      const b3 = new THREE.Mesh(new THREE.OctahedronGeometry(0.52, 0), accentMat);
-      b3.position.y = 1.82;
+      const b3 = new THREE.Mesh(new THREE.OctahedronGeometry(0.48, 0), accentMat);
+      b3.position.y = 1.72;
       sc.userData.spinner = b3;
       sc.add(b1, b2, b3);
       break;
     }
 
     case 'keynote_stage': {
-      // Panoramic stage screen with procedural graphic
-      const screenTex = createKeynoteScreenTexture(maxAnisotropy);
-      const screenFrame = new THREE.Mesh(new THREE.BoxGeometry(7.6, 3.2, 0.32), darkMat);
-      screenFrame.position.set(0, 2.45, -1.35);
-      const screenFace = new THREE.Mesh(
-        new THREE.PlaneGeometry(7.1, 2.8),
-        new THREE.MeshStandardMaterial({
-          map: screenTex,
-          color: 0xffffff,
-          roughness: 0.35,
-          emissive: 0x111827,
-          emissiveIntensity: 0.35,
-        })
-      );
-      screenFace.position.set(0, 2.45, -1.18);
-
-      // Speaker lectern & holographic stage emblem
+      // Stepped stage seating tiers on flanks + speaker lectern + floating emblem + stage arch
+      const tierMat = new THREE.MeshStandardMaterial({
+        color: 0x334155,
+        roughness: 0.7,
+        flatShading: true,
+      });
+      for (let t = 0; t < 2; t++) {
+        const tierL = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.3 + t * 0.25, 3.0), tierMat);
+        tierL.position.set(-4.6 + t * 0.4, 0.15 + t * 0.125, 0.6);
+        const tierR = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.3 + t * 0.25, 3.0), tierMat);
+        tierR.position.set(4.6 - t * 0.4, 0.15 + t * 0.125, 0.6);
+        sc.add(tierL, tierR);
+      }
       const lectern = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 1.1, 6), whiteMat);
-      lectern.position.set(-1.6, 0.75, 0.65);
+      lectern.position.set(-1.6, 0.75, 0.85);
       const emblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.46, 0), accentMat);
-      emblem.position.set(1.8, 1.45, 0.45);
+      emblem.position.set(1.8, 1.45, 0.65);
       sc.userData.spinner = emblem;
-
-      // Overhead lighting truss bar
-      const stageArch = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.28, 0.35), metalMat);
-      stageArch.position.set(0, 4.35, -0.4);
-      sc.add(screenFrame, screenFace, lectern, emblem, stageArch);
+      const stageArch = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.28, 0.35), metalMat);
+      stageArch.position.set(0, 4.55, -0.4);
+      sc.add(lectern, emblem, stageArch);
       break;
     }
   }
@@ -603,23 +786,32 @@ export function buildBoothMesh(
   group.position.set(booth.position.x, 0, booth.position.z);
   group.rotation.y = booth.facingAngle;
 
+  const disposables: Array<{ dispose: () => void }> = [];
+  const videoElements: HTMLVideoElement[] = [];
+
   const w = booth.size.width;
   const d = booth.size.depth;
-  const isKeynote = booth.sculpture === 'keynote_stage';
-  const canopyH = isKeynote ? 4.8 : 3.6;
+  const canopyH = booth.canopyHeight;
+  const style = booth.architectureStyle;
 
   const accentColor = new THREE.Color(booth.accentHex);
 
   const plinthMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.82,
+    color: booth.brandPlinthHex ? new THREE.Color(booth.brandPlinthHex) : 0xf8fafc,
+    roughness: 0.8,
     metalness: 0.05,
     flatShading: true,
   });
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: booth.brandWallHex ? new THREE.Color(booth.brandWallHex) : 0xf1f5f9,
+    roughness: 0.72,
+    metalness: 0.06,
+    flatShading: true,
+  });
   const trimMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
+    color: style === 'brand_wrapped' ? accentColor.clone().multiplyScalar(0.55) : 0x1e293b,
     roughness: 0.36,
-    metalness: 0.68,
+    metalness: 0.62,
     flatShading: true,
   });
   const accentMat = new THREE.MeshStandardMaterial({
@@ -628,12 +820,14 @@ export function buildBoothMesh(
     metalness: 0.22,
     flatShading: true,
   });
+  disposables.push(plinthMat, wallMat, trimMat, accentMat);
 
-  // 1. Contact grounding shadow pad under booth
+  // 1. Contact grounding shadow pad
   const shadowGeo = new THREE.PlaneGeometry(w + 1.4, d + 1.4);
   shadowGeo.rotateX(-Math.PI / 2);
+  const shadowTex = createRadialShadowTexture();
   const shadowMat = new THREE.MeshBasicMaterial({
-    map: createRadialShadowTexture(),
+    map: shadowTex,
     transparent: true,
     opacity: 0.55,
     depthWrite: false,
@@ -641,107 +835,193 @@ export function buildBoothMesh(
   const shadowPad = new THREE.Mesh(shadowGeo, shadowMat);
   shadowPad.position.y = 0.014;
   group.add(shadowPad);
+  disposables.push(shadowGeo, shadowTex, shadowMat);
 
-  // 2. Stepped architectural plinth base (grounded flush at y = 0)
-  const baseHeight = 0.24;
-  const plinth = new THREE.Mesh(new THREE.BoxGeometry(w, baseHeight, d), plinthMat);
+  // 2. Stepped plinth (different heights/shapes per style)
+  const baseHeight = style === 'open_island' ? 0.14 : style === 'keynote_arena' ? 0.34 : 0.24;
+  const plinthGeo = new THREE.BoxGeometry(w, baseHeight, d);
+  const plinth = new THREE.Mesh(plinthGeo, plinthMat);
   plinth.position.y = baseHeight / 2;
   plinth.receiveShadow = true;
   plinth.castShadow = true;
   group.add(plinth);
+  disposables.push(plinthGeo);
 
-  // Accent perimeter reveal line around plinth
-  const plinthBand = new THREE.Mesh(
-    new THREE.BoxGeometry(w + 0.06, 0.07, d + 0.06),
-    accentMat
-  );
-  plinthBand.position.y = baseHeight - 0.04;
+  const plinthBandGeo = new THREE.BoxGeometry(w + 0.06, 0.07, d + 0.06);
+  const plinthBand = new THREE.Mesh(plinthBandGeo, accentMat);
+  plinthBand.position.y = baseHeight - 0.035;
   group.add(plinthBand);
+  disposables.push(plinthBandGeo);
 
-  // 3. Structural rear backdrop wall & corner columns (except keynote has open side wings)
-  const colGeo = new THREE.BoxGeometry(0.26, canopyH, 0.26);
+  // 3. Columns & architectural framing tailored to booth style
   const colX = w / 2 - 0.32;
   const colZ = d / 2 - 0.32;
-  const colPositions: Array<[number, number]> = [
-    [-colX, -colZ],
-    [colX, -colZ],
-    [-colX, colZ],
-    [colX, colZ],
-  ];
-  for (const [cx, cz] of colPositions) {
-    const col = new THREE.Mesh(colGeo, trimMat);
-    col.position.set(cx, canopyH / 2 + baseHeight, cz);
-    col.castShadow = true;
-    group.add(col);
+  const colMat = style === 'brand_wrapped' ? accentMat : trimMat;
+  const colGeo = new THREE.BoxGeometry(0.26, canopyH, 0.26);
+  disposables.push(colGeo);
+
+  if (style === 'open_island') {
+    // Open island: only 2 sleek arch pillars supporting overhead beam (no rear wall)
+    for (const cx of [-colX, colX]) {
+      const col = new THREE.Mesh(colGeo, accentMat);
+      col.position.set(cx, canopyH / 2 + baseHeight, 0.3);
+      col.castShadow = true;
+      group.add(col);
+    }
+    const archBeamGeo = new THREE.BoxGeometry(w + 0.2, 0.56, 1.4);
+    const archBeam = new THREE.Mesh(archBeamGeo, trimMat);
+    archBeam.position.set(0, canopyH + baseHeight + 0.28, 1.6);
+    archBeam.castShadow = true;
+    group.add(archBeam);
+    disposables.push(archBeamGeo);
+  } else {
+    const colPositions: Array<[number, number]> =
+      style === 'compact_kiosk'
+        ? [
+            [-colX, -colZ],
+            [colX, -colZ],
+          ]
+        : [
+            [-colX, -colZ],
+            [colX, -colZ],
+            [-colX, colZ],
+            [colX, colZ],
+          ];
+
+    for (const [cx, cz] of colPositions) {
+      const col = new THREE.Mesh(colGeo, colMat);
+      col.position.set(cx, canopyH / 2 + baseHeight, cz);
+      col.castShadow = true;
+      group.add(col);
+    }
+
+    // Canopy roof (open pergola slats for L-wing, sleek overhang for others)
+    const canopyGeo = new THREE.BoxGeometry(
+      w + 0.2,
+      0.56,
+      style === 'compact_kiosk' ? d * 0.68 : d + 0.2
+    );
+    const canopy = new THREE.Mesh(
+      canopyGeo,
+      style === 'brand_wrapped' ? accentMat : trimMat
+    );
+    canopy.position.set(
+      0,
+      canopyH + baseHeight + 0.28,
+      style === 'compact_kiosk' ? 0.55 : 0
+    );
+    canopy.castShadow = true;
+    group.add(canopy);
+    disposables.push(canopyGeo);
   }
 
-  if (!isKeynote) {
-    const backPanel = new THREE.Mesh(
-      new THREE.BoxGeometry(w - 0.9, canopyH * 0.72, 0.22),
-      plinthMat
-    );
-    backPanel.position.set(0, (canopyH * 0.72) / 2 + baseHeight, -colZ);
+  // 4. Rear wall & distinctive side wings / brand finishes
+  if (booth.hasBackWall && style !== 'keynote_arena') {
+    const wallH = style === 'brand_wrapped' ? canopyH : canopyH * 0.84;
+    const backWallGeo = new THREE.BoxGeometry(w - 0.72, wallH, 0.22);
+    const backPanel = new THREE.Mesh(backWallGeo, wallMat);
+    backPanel.position.set(0, wallH / 2 + baseHeight, -colZ);
     backPanel.castShadow = true;
     backPanel.receiveShadow = true;
     group.add(backPanel);
+    disposables.push(backWallGeo);
 
-    // Reception desk positioned toward front edge
-    const desk = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.92, 0.58), trimMat);
-    desk.position.set(-w * 0.22, baseHeight + 0.46, d * 0.28);
-    desk.castShadow = true;
-    const deskTop = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.08, 0.64), accentMat);
-    deskTop.position.set(-w * 0.22, baseHeight + 0.95, d * 0.28);
-    group.add(desk, deskTop);
+    // Architectural side wing walls for L-wing, obsidian_pod, brand_wrapped, and gallery_step
+    if (style === 'l_wing' || style === 'brand_wrapped' || style === 'obsidian_pod') {
+      const sideW = style === 'brand_wrapped' ? d * 0.56 : d * 0.42;
+      const sideGeo = new THREE.BoxGeometry(0.2, wallH * 0.92, sideW);
+      const sideLeft = new THREE.Mesh(sideGeo, wallMat);
+      sideLeft.position.set(-colX, (wallH * 0.92) / 2 + baseHeight, -colZ + sideW / 2);
+      group.add(sideLeft);
+      if (style === 'brand_wrapped') {
+        const sideRight = new THREE.Mesh(sideGeo, wallMat);
+        sideRight.position.set(colX, (wallH * 0.92) / 2 + baseHeight, -colZ + sideW / 2);
+        group.add(sideRight);
+      }
+      disposables.push(sideGeo);
+    }
+
+    if (style === 'gallery_step') {
+      // Stepped architectural fin & display cubes along the booth
+      const finGeo = new THREE.BoxGeometry(0.22, wallH * 0.82, 1.5);
+      const fin = new THREE.Mesh(finGeo, accentMat);
+      fin.position.set(colX, (wallH * 0.82) / 2 + baseHeight, -colZ + 0.75);
+      group.add(fin);
+      disposables.push(finGeo);
+    }
+  } else if (style === 'keynote_arena') {
+    const stageWallGeo = new THREE.BoxGeometry(w - 1.2, canopyH * 0.78, 0.26);
+    const stageWall = new THREE.Mesh(stageWallGeo, wallMat);
+    stageWall.position.set(0, (canopyH * 0.78) / 2 + baseHeight, -1.5);
+    group.add(stageWall);
+    disposables.push(stageWallGeo);
   }
 
-  // 4. Cantilevered canopy fascia + procedural legible signage banner
-  const canopy = new THREE.Mesh(
-    new THREE.BoxGeometry(w + 0.2, 0.56, d + 0.2),
-    trimMat
-  );
-  canopy.position.y = canopyH + baseHeight + 0.28;
-  canopy.castShadow = true;
-  group.add(canopy);
+  // 5. Reception Desk (omitted in keynote arena & pavilion_multi where sub-booths have their own desks)
+  if (style !== 'keynote_arena' && style !== 'pavilion_multi') {
+    const deskW = style === 'compact_kiosk' ? 1.25 : 1.75;
+    const deskX = style === 'compact_kiosk' ? 0 : -w * 0.22;
+    const deskZ = style === 'compact_kiosk' ? d * 0.34 : d * 0.28;
+    const deskGeo = new THREE.BoxGeometry(deskW, 0.92, 0.58);
+    const desk = new THREE.Mesh(
+      deskGeo,
+      style === 'brand_wrapped' ? wallMat : trimMat
+    );
+    desk.position.set(deskX, baseHeight + 0.46, deskZ);
+    desk.castShadow = true;
+    const deskTopGeo = new THREE.BoxGeometry(deskW + 0.08, 0.08, 0.64);
+    const deskTop = new THREE.Mesh(deskTopGeo, accentMat);
+    deskTop.position.set(deskX, baseHeight + 0.95, deskZ);
+    group.add(desk, deskTop);
+    disposables.push(deskGeo, deskTopGeo);
+  }
 
-  const signTex = createBoothSignTexture(booth, maxAnisotropy);
-  const signMaterial = new THREE.MeshStandardMaterial({
-    map: signTex,
-    color: 0xffffff,
-    roughness: 0.32,
-    metalness: 0.1,
-    emissive: 0x0f172a,
-    emissiveIntensity: 0.18,
-  });
-  const signPanel = new THREE.Mesh(
-    new THREE.PlaneGeometry(w - 0.4, 0.78),
-    signMaterial
-  );
-  signPanel.position.set(0, canopyH + baseHeight + 0.28, d / 2 + 0.12);
-  group.add(signPanel);
+  // 6. Owner-Provided Image Banners, Standees, Flags & Looping Video Monitors
+  for (const slot of booth.banners) {
+    const bannerObj = buildBannerMesh(
+      slot,
+      booth.accentHex,
+      maxAnisotropy,
+      disposables,
+      videoElements
+    );
+    group.add(bannerObj);
+  }
 
-  // 5. Centerpiece sculpture inside booth
-  const sculptureGroup = buildSculpture(
-    booth,
-    accentMat,
-    trimMat,
-    trimMat,
-    maxAnisotropy
-  );
-  sculptureGroup.position.set(isKeynote ? 0 : 0.45, baseHeight, isKeynote ? 0 : -0.1);
+  // 7. Inner Sub-Booths ("booths inside a booth" for exhibition-within-exhibition pavilions)
+  if (booth.subBooths && booth.subBooths.length > 0) {
+    for (const sub of booth.subBooths) {
+      const subObj = buildSubBooth(sub, baseHeight, maxAnisotropy, disposables);
+      group.add(subObj);
+    }
+  }
+
+  // 8. Centerpiece Sculpture
+  const sculptureGroup = buildSculpture(booth, accentMat, trimMat, trimMat);
+  const scX =
+    style === 'pavilion_multi'
+      ? 0
+      : style === 'keynote_arena' || style === 'open_island' || style === 'compact_kiosk'
+        ? 0
+        : 0.55;
+  const scZ = style === 'pavilion_multi' ? 1.45 : style === 'compact_kiosk' ? -0.35 : -0.1;
+  sculptureGroup.position.set(scX, baseHeight, scZ);
   group.add(sculptureGroup);
 
-  // 6. Demo spotlight orb above centerpiece
+  // 9. Demo Spotlight Orb
   const spotMat = new THREE.MeshStandardMaterial({
     color: accentColor,
     emissive: accentColor,
     emissiveIntensity: 0.4,
     roughness: 0.2,
   });
-  const spotMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), spotMat);
+  const spotGeo = new THREE.OctahedronGeometry(0.24, 0);
+  const spotMesh = new THREE.Mesh(spotGeo, spotMat);
   spotMesh.position.set(0, canopyH + baseHeight - 0.15, 0);
   group.add(spotMesh);
+  disposables.push(spotGeo, spotMat);
 
-  // 7. Floor entrance beacon ring (at world entrance position, rendered flat on floor)
+  // 10. Floor entrance beacon ring
   const beaconGeo = new THREE.RingGeometry(0.65, 0.92, 8);
   beaconGeo.rotateX(-Math.PI / 2);
   const beaconMat = new THREE.MeshBasicMaterial({
@@ -752,23 +1032,23 @@ export function buildBoothMesh(
     depthWrite: false,
   });
   const beaconRing = new THREE.Mesh(beaconGeo, beaconMat);
-  // Position relative to booth center so it sits at booth.entrance
   const dx = booth.entrance.x - booth.position.x;
   const dz = booth.entrance.z - booth.position.z;
   const cos = Math.cos(-booth.facingAngle);
   const sin = Math.sin(-booth.facingAngle);
   beaconRing.position.set(dx * cos - dz * sin, 0.028, dx * sin + dz * cos);
   group.add(beaconRing);
+  disposables.push(beaconGeo, beaconMat);
 
-  // 8. Invisible raycast hit proxy on Layer 1 for crisp mobile tap selection
-  const hitProxy = new THREE.Mesh(
-    new THREE.BoxGeometry(w + 0.6, canopyH + 1.2, d + 0.6),
-    new THREE.MeshBasicMaterial({ visible: false })
-  );
+  // 11. Invisible Raycast Hit Proxy on Layer 1
+  const hitGeo = new THREE.BoxGeometry(w + 0.6, canopyH + 1.2, d + 0.6);
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const hitProxy = new THREE.Mesh(hitGeo, hitMat);
   hitProxy.position.y = (canopyH + 1.2) / 2;
   hitProxy.layers.set(1);
   hitProxy.userData.boothId = booth.id;
   group.add(hitProxy);
+  disposables.push(hitGeo, hitMat);
 
   return {
     spec: booth,
@@ -777,7 +1057,8 @@ export function buildBoothMesh(
     hitProxy,
     beaconRing,
     spotMesh,
-    signMaterial,
+    disposables,
+    videoElements,
   };
 }
 
@@ -797,7 +1078,6 @@ export function buildAttendeeAvatar(): THREE.Group {
   shadowDisc.rotation.x = -Math.PI / 2;
   shadowDisc.position.y = 0.018;
 
-  // Direction chevron ring on floor
   const navRing = new THREE.Mesh(
     new THREE.RingGeometry(0.46, 0.6, 12),
     new THREE.MeshBasicMaterial({
@@ -849,11 +1129,9 @@ export function buildAttendeeAvatar(): THREE.Group {
   head.position.y = 1.38;
   head.castShadow = true;
 
-  // Forward visor facing -Z (matching yaw = 0 looking down -Z)
   const visor = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.11, 0.16), visorMat);
   visor.position.set(0, 1.39, -0.18);
 
-  // Forward heading pointer on floor ring
   const pointer = new THREE.Mesh(
     new THREE.ConeGeometry(0.14, 0.28, 3),
     new THREE.MeshBasicMaterial({ color: 0x0284c7 })
@@ -934,10 +1212,10 @@ export function animateBooths(
       ring.rotation.z = elapsed * (isDemo ? 2.2 : 0.3);
     }
 
-    // Highlight beacon & spotlight when selected or running demo
     const beaconMat = b.beaconRing.material as THREE.MeshBasicMaterial;
     beaconMat.opacity = isSelected || isDemo ? 0.85 : 0.35;
-    const pulseScale = isSelected || isDemo ? 1.18 + Math.sin(elapsed * 4) * 0.08 : 1.0;
+    const pulseScale =
+      isSelected || isDemo ? 1.18 + Math.sin(elapsed * 4) * 0.08 : 1.0;
     b.beaconRing.scale.setScalar(pulseScale);
 
     const spotMat = b.spotMesh.material as THREE.MeshStandardMaterial;

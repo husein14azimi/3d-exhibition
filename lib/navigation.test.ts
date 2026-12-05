@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import { ATTENDEE_SPAWN, BOOTH_SPECS, HALL_BOUNDS } from './expo-data';
 import {
   computePathLength,
+  computeViewRelativeMove,
+  describeHallZone,
   findNearestBooth,
   findPath,
+  formatCompassHeading,
   formatDistanceAndEta,
   isPointInsideBooth,
   isWalkable,
@@ -23,6 +26,45 @@ test('attendee spawn and every booth entrance are walkable', () => {
   }
 });
 
+test('computeViewRelativeMove aligns walk pad controls to camera yaw', () => {
+  // Facing North (-Z, yaw = 0): forward (z = -1) moves -Z, right (x = +1) moves +X
+  const fwdNorth = computeViewRelativeMove({ x: 0, z: -1 }, 0);
+  assert.ok(Math.abs(fwdNorth.x) < 1e-6);
+  assert.ok(Math.abs(fwdNorth.z - -1) < 1e-6);
+
+  const leftNorth = computeViewRelativeMove({ x: -1, z: 0 }, 0);
+  assert.ok(Math.abs(leftNorth.x - -1) < 1e-6);
+  assert.ok(Math.abs(leftNorth.z) < 1e-6);
+
+  // Turned 90 deg CCW (facing West -X, yaw = +PI/2):
+  // Forward moves -X, Left moves +Z (South), Right moves -Z (North)
+  const fwdWest = computeViewRelativeMove({ x: 0, z: -1 }, Math.PI / 2);
+  assert.ok(Math.abs(fwdWest.x - -1) < 1e-6);
+  assert.ok(Math.abs(fwdWest.z) < 1e-6);
+
+  const leftWest = computeViewRelativeMove({ x: -1, z: 0 }, Math.PI / 2);
+  assert.ok(Math.abs(leftWest.x) < 1e-6);
+  assert.ok(Math.abs(leftWest.z - 1) < 1e-6);
+
+  // Turned 180 deg (facing South +Z, yaw = PI):
+  // Forward moves +Z, Left moves +X (East)
+  const fwdSouth = computeViewRelativeMove({ x: 0, z: -1 }, Math.PI);
+  assert.ok(Math.abs(fwdSouth.x) < 1e-6);
+  assert.ok(Math.abs(fwdSouth.z - 1) < 1e-6);
+
+  const leftSouth = computeViewRelativeMove({ x: -1, z: 0 }, Math.PI);
+  assert.ok(Math.abs(leftSouth.x - 1) < 1e-6);
+  assert.ok(Math.abs(leftSouth.z) < 1e-6);
+});
+
+test('formatCompassHeading and describeHallZone return accurate telemetry', () => {
+  assert.deepEqual(formatCompassHeading(0), { cardinal: 'N', degrees: 0 });
+  assert.deepEqual(formatCompassHeading(Math.PI / 2), { cardinal: 'W', degrees: 270 });
+  assert.deepEqual(formatCompassHeading(-Math.PI / 2), { cardinal: 'E', degrees: 90 });
+  assert.equal(describeHallZone(ATTENDEE_SPAWN), 'South Entrance Promenade');
+  assert.equal(describeHallZone({ x: 0, z: -9 }), 'Keynote Plaza');
+});
+
 test('findPath routes cleanly from spawn to every booth without crossing booth footprints', () => {
   for (const booth of BOOTH_SPECS) {
     const path = findPath(ATTENDEE_SPAWN, booth.entrance, BOOTH_SPECS);
@@ -34,7 +76,6 @@ test('findPath routes cleanly from spawn to every booth without crossing booth f
       `Path to ${booth.code} should end near its entrance`
     );
 
-    // Sample every segment to ensure no waypoint cuts through a booth
     for (let i = 1; i < path.length; i++) {
       const a = path[i - 1];
       const b = path[i];

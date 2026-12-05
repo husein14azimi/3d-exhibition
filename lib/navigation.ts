@@ -21,6 +21,65 @@ export function clampToHall(pos: Vec2, margin = 1.0): Vec2 {
   };
 }
 
+/**
+ * Converts screen-relative walk pad / keyboard input into world XZ displacement
+ * aligned with the camera's horizontal facing yaw.
+ *
+ * Convention:
+ * - yaw = 0 faces -Z (North); forward = (-sin(yaw), -cos(yaw))
+ * - input.z < 0 means "Walk Forward" (Up on D-pad / W)
+ * - input.z > 0 means "Walk Backward" (Down on D-pad / S)
+ * - input.x > 0 means "Strafe Right" (Right on D-pad / D)
+ * - input.x < 0 means "Strafe Left" (Left on D-pad / A)
+ */
+export function computeViewRelativeMove(input: Vec2, cameraYaw: number): Vec2 {
+  const mag = Math.hypot(input.x, input.z);
+  if (mag < 1e-4) {
+    return { x: 0, z: 0 };
+  }
+
+  const normX = input.x / Math.max(1, mag);
+  const normZ = input.z / Math.max(1, mag);
+
+  const forwardX = -Math.sin(cameraYaw);
+  const forwardZ = -Math.cos(cameraYaw);
+  const rightX = Math.cos(cameraYaw);
+  const rightZ = -Math.sin(cameraYaw);
+
+  // Moving forward corresponds to -normZ
+  const forwardAmt = -normZ;
+  const rightAmt = normX;
+
+  return {
+    x: forwardX * forwardAmt + rightX * rightAmt,
+    z: forwardZ * forwardAmt + rightZ * rightAmt,
+  };
+}
+
+export function formatCompassHeading(yaw: number): {
+  cardinal: string;
+  degrees: number;
+} {
+  // yaw = 0 -> North (0 deg); positive yaw rotates CCW (West = 270 deg, East = 90 deg)
+  const rawDeg = ((-yaw * 180) / Math.PI) % 360;
+  const degrees = Math.round((rawDeg + 360) % 360) % 360;
+  const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const idx = Math.round(degrees / 45) % 8;
+  return { cardinal: cardinals[idx], degrees };
+}
+
+export function describeHallZone(pos: Vec2): string {
+  if (pos.z <= -6.5) {
+    if (pos.x < -7) return 'North-West Spatial Wing';
+    if (pos.x > 7) return 'North-East Cloud Wing';
+    return 'Keynote Plaza';
+  }
+  if (pos.z >= 13) return 'South Entrance Promenade';
+  if (pos.x < -9) return 'West Exhibition Aisle';
+  if (pos.x > 9) return 'East Exhibition Aisle';
+  return 'Central Promenade';
+}
+
 export function isPointInsideBooth(
   pos: Vec2,
   booth: BoothSpec,
@@ -84,7 +143,6 @@ export function resolveCollision(
         result.x += (dx / dist) * push;
         result.z += (dz / dist) * push;
       } else {
-        // Center is strictly inside box: push out along nearest edge
         const leftPen = result.x - minX;
         const rightPen = maxX - result.x;
         const topPen = result.z - minZ;
@@ -246,7 +304,6 @@ export function findPath(start: Vec2, goal: Vec2, booths: BoothSpec[]): Vec2[] {
       const nIdx = nr * cols + nc;
       if (closed[nIdx] || blocked[nIdx]) continue;
 
-      // Prevent diagonal corner cutting across blocked adjacent cells
       if (d.dc !== 0 && d.dr !== 0) {
         if (blocked[cr * cols + nc] || blocked[nr * cols + cc]) continue;
       }
@@ -305,7 +362,10 @@ export function computePathLength(points: Vec2[]): number {
   return total;
 }
 
-export function formatDistanceAndEta(distanceMeters: number, walkSpeedMps = 5.5): {
+export function formatDistanceAndEta(
+  distanceMeters: number,
+  walkSpeedMps = 5.5
+): {
   distanceLabel: string;
   etaLabel: string;
 } {
@@ -337,6 +397,22 @@ export function findNearestBooth(
   return best;
 }
 
+export function findNearestBoothWithDistance(
+  pos: Vec2,
+  booths: BoothSpec[]
+): { booth: BoothSpec; distance: number } | null {
+  let best: BoothSpec | null = null;
+  let bestDist = Infinity;
+  for (const booth of booths) {
+    const d = Math.hypot(pos.x - booth.entrance.x, pos.z - booth.entrance.z);
+    if (d < bestDist) {
+      bestDist = d;
+      best = booth;
+    }
+  }
+  return best ? { booth: best, distance: bestDist } : null;
+}
+
 export interface CrowdAgentState {
   id: number;
   x: number;
@@ -354,20 +430,19 @@ export function simulateCrowdPositions(
   count = 24
 ): CrowdAgentState[] {
   const agents: CrowdAgentState[] = [];
-  // Promenade & cross-aisle loops that stay clear of all booth footprints
   const loopWaypoints: Vec2[] = [
-    { x: -10.5, z: 14 },
+    { x: -10.5, z: 15 },
     { x: -10.5, z: -12 },
     { x: 0, z: -9 },
     { x: 10.5, z: -12 },
-    { x: 10.5, z: 14 },
-    { x: 0, z: 15 },
+    { x: 10.5, z: 15 },
+    { x: 0, z: 15.5 },
   ];
   const innerLoop: Vec2[] = [
-    { x: -2.2, z: 14 },
-    { x: -2.2, z: -8 },
-    { x: 2.2, z: -8 },
-    { x: 2.2, z: 14 },
+    { x: -2.0, z: 14 },
+    { x: -2.0, z: -8 },
+    { x: 2.0, z: -8 },
+    { x: 2.0, z: 14 },
   ];
 
   for (let i = 0; i < count; i++) {
@@ -375,7 +450,6 @@ export function simulateCrowdPositions(
     const phase = (i / count + timeSec * speed) % 1;
 
     if (i < 10) {
-      // Promenade loop walkers
       const pts = i % 2 === 0 ? loopWaypoints : innerLoop;
       const segCount = pts.length;
       const scaled = phase * segCount;
@@ -392,7 +466,6 @@ export function simulateCrowdPositions(
       const yaw = Math.atan2(b.x - a.x, b.z - a.z);
       agents.push({ id: i, x: safe.x, z: safe.z, yaw, tintIndex: i % 5 });
     } else {
-      // Gentle browsing clusters near booth entrances
       const booth = booths[i % booths.length];
       const orbitAngle = timeSec * (0.35 + (i % 3) * 0.12) + i * 1.3;
       const offsetX = Math.cos(orbitAngle) * 0.9;

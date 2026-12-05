@@ -5,6 +5,8 @@ import {
   Bookmark,
   Check,
   FileText,
+  Layers,
+  MonitorPlay,
   Navigation,
   Play,
   Square,
@@ -26,7 +28,10 @@ interface BoothDrawerProps {
   onToggleDemo: (boothId: string) => void;
   onToggleVisited: (boothId: string) => void;
   onToggleBookmark: (sessionId: string) => void;
-  onSubmitCard: (boothId: string, payload: { name: string; email: string; note: string }) => void;
+  onSubmitCard: (
+    boothId: string,
+    payload: { name: string; email: string; note: string }
+  ) => void;
 }
 
 type DrawerTab = 'overview' | 'schedule' | 'connect';
@@ -210,7 +215,7 @@ export function BoothDrawer({
                     className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
                       isDemoActive
                         ? 'bg-slate-900 text-white hover:bg-slate-800'
-                        : 'bg-white text-slate-900 border border-slate-300 hover:bg-slate-100'
+                        : 'border border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     {isDemoActive ? (
@@ -226,6 +231,69 @@ export function BoothDrawer({
                     )}
                   </button>
                 </div>
+              </div>
+
+              {/* Inner Sub-Booths for Exhibition-Within-Exhibition Pavilions */}
+              {booth.subBooths && booth.subBooths.length > 0 && (
+                <div>
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <Layers className="h-3.5 w-3.5 text-slate-500" />
+                    Sub-Booths Inside {booth.code} ({booth.subBooths.length})
+                  </h3>
+                  <div className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200">
+                    {booth.subBooths.map((sub) => (
+                      <div
+                        key={sub.id}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <span
+                              className="inline-block h-2 w-2 rounded-sm"
+                              style={{ backgroundColor: sub.accentHex }}
+                              aria-hidden="true"
+                            />
+                            <span className="font-mono font-semibold text-slate-900">
+                              {sub.code}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-slate-800">
+                              {sub.name}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-500">
+                            {sub.specialty}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Installed Signage & Video Displays */}
+              <div>
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                  <MonitorPlay className="h-3.5 w-3.5 text-slate-500" />
+                  Installed Banners & Screens
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                  {booth.banners.map((b) => b.label).join(' · ')}
+                  {!booth.banners.some(
+                    (b) =>
+                      b.kind === 'backwall_full' ||
+                      b.kind === 'backwall_center' ||
+                      b.kind === 'video_wall'
+                  ) && (
+                    <span>
+                      {' '}
+                      ·{' '}
+                      {booth.hasBackWall
+                        ? 'Unbranded architectural rear wall'
+                        : 'Open island perimeter (no rear wall)'}
+                    </span>
+                  )}
+                </p>
               </div>
 
               <div>
@@ -297,7 +365,6 @@ export function BoothDrawer({
 
           {tab === 'connect' && (
             <div className="space-y-4">
-              {/* Spec Summary Toggle */}
               <div className="rounded-xl border border-slate-200 p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -319,7 +386,6 @@ export function BoothDrawer({
                 )}
               </div>
 
-              {/* Digital Business Card Form */}
               <div className="rounded-xl border border-slate-200 p-4">
                 <h3 className="font-display text-sm font-semibold text-slate-900">
                   Leave Digital Business Card

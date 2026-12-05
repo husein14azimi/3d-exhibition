@@ -13,10 +13,27 @@ import {
   Gamepad2,
   List,
   LocateFixed,
-  Map as MapIcon,
+  Navigation2,
+  Radio,
+  VolumeX,
 } from 'lucide-react';
-import { ATTENDEE_SPAWN, BOOTH_SPECS, BoothSpec } from '@/lib/expo-data';
-import { findNearestBooth, simulateCrowdPositions, Vec2 } from '@/lib/navigation';
+import {
+  assetUrl,
+  ATTENDEE_SPAWN,
+  BOOTH_SPECS,
+  BoothSpec,
+} from '@/lib/expo-data';
+import {
+  findNearestBooth,
+  simulateCrowdPositions,
+  Vec2,
+} from '@/lib/navigation';
+import {
+  RADIO_SCHEDULE_CONFIG,
+  RADIO_SPOTS,
+  RadioSpot,
+  selectNextRadioSpot,
+} from '@/lib/radio-schedule';
 import {
   CameraMode,
   ExpoCanvas,
@@ -26,11 +43,16 @@ import {
 import { LiveNavMap } from '@/components/LiveNavMap';
 import { BoothDrawer } from '@/components/BoothDrawer';
 import { DirectoryModal } from '@/components/DirectoryModal';
+import { NavigationHud } from '@/components/NavigationHud';
+import { ExpoRadioBanner } from '@/components/ExpoRadioBanner';
 
 export function ExpoShell() {
   const canvasRef = useRef<ExpoCanvasHandle | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const lastSpotIdRef = useRef<string | null>(null);
+  const radioClearTimerRef = useRef<number | null>(null);
 
-  const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
+  const [cameraMode, setCameraMode] = useState<CameraMode>('first-person');
   const [selectedBoothId, setSelectedBoothId] = useState<string | null>(null);
   const [drawerBoothId, setDrawerBoothId] = useState<string | null>(null);
   const [activeDemoBoothId, setActiveDemoBoothId] = useState<string | null>(null);
@@ -41,7 +63,16 @@ export function ExpoShell() {
   const [mapExpanded, setMapExpanded] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
-  const [showWalkPad, setShowWalkPad] = useState(false);
+
+  // Requested defaults: Walk Pad ON, Radio ON, Navigation HUD OFF
+  const [showWalkPad, setShowWalkPad] = useState(true);
+  const [showNavHud, setShowNavHud] = useState(false);
+  const [radioEnabled, setRadioEnabled] = useState<boolean>(
+    RADIO_SCHEDULE_CONFIG.defaultEnabled
+  );
+  const [activeRadioSpot, setActiveRadioSpot] = useState<RadioSpot | null>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+
   const [joystickVector, setJoystickVector] = useState<Vec2>({ x: 0, z: 0 });
 
   const [telemetry, setTelemetry] = useState<LiveTelemetry>(() => ({
@@ -64,6 +95,101 @@ export function ExpoShell() {
     () => findNearestBooth(telemetry.attendee, BOOTH_SPECS, 3.2),
     [telemetry.attendee]
   );
+
+  const stopAudioPlayback = useCallback(() => {
+    if (radioClearTimerRef.current !== null) {
+      window.clearTimeout(radioClearTimerRef.current);
+      radioClearTimerRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+  }, []);
+
+  const handleToggleRadio = useCallback(() => {
+    setRadioEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        stopAudioPlayback();
+        setActiveRadioSpot(null);
+        setAudioBlocked(false);
+      }
+      return next;
+    });
+  }, [stopAudioPlayback]);
+
+  const triggerRadioAnnouncement = useCallback(() => {
+    const spot = selectNextRadioSpot(RADIO_SPOTS, lastSpotIdRef.current);
+    if (!spot) return;
+
+    lastSpotIdRef.current = spot.id;
+    setActiveRadioSpot(spot);
+
+    if (radioClearTimerRef.current !== null) {
+      window.clearTimeout(radioClearTimerRef.current);
+      radioClearTimerRef.current = null;
+    }
+
+    if (!audioRef.current) {
+      audioRef.current = new Audio();
+      audioRef.current.preload = 'auto';
+    }
+    const audio = audioRef.current;
+    audio.src = assetUrl(spot.audioSrc);
+    audio.onended = () => {
+      setActiveRadioSpot((curr) => (curr?.id === spot.id ? null : curr));
+    };
+
+    const scheduleFallbackClear = () => {
+      if (radioClearTimerRef.current !== null) {
+        window.clearTimeout(radioClearTimerRef.current);
+      }
+      radioClearTimerRef.current = window.setTimeout(() => {
+        setActiveRadioSpot((curr) => (curr?.id === spot.id ? null : curr));
+      }, spot.fallbackDurationMs);
+    };
+
+    audio
+      .play()
+      .then(() => {
+        setAudioBlocked(false);
+        scheduleFallbackClear();
+      })
+      .catch(() => {
+        setAudioBlocked(true);
+        scheduleFallbackClear();
+      });
+  }, []);
+
+  // Fixed-period Exhibition Radio scheduler
+  useEffect(() => {
+    if (!radioEnabled) {
+      return;
+    }
+
+    const initialTimer = window.setTimeout(() => {
+      triggerRadioAnnouncement();
+    }, RADIO_SCHEDULE_CONFIG.initialDelayMs);
+
+    const intervalTimer = window.setInterval(() => {
+      triggerRadioAnnouncement();
+    }, RADIO_SCHEDULE_CONFIG.intervalMs);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalTimer);
+      stopAudioPlayback();
+    };
+  }, [radioEnabled, stopAudioPlayback, triggerRadioAnnouncement]);
+
+  const handleUnlockAudio = useCallback(() => {
+    if (!audioRef.current) return;
+    audioRef.current
+      .play()
+      .then(() => setAudioBlocked(false))
+      .catch(() => {});
+  }, []);
 
   // Keyboard shortcuts (H = collapse dock, M = live map)
   useEffect(() => {
@@ -93,7 +219,6 @@ export function ExpoShell() {
 
   const handleWalkToBooth = useCallback((boothId: string) => {
     setSelectedBoothId(boothId);
-    setCameraMode('follow');
     canvasRef.current?.walkToBooth(boothId);
   }, []);
 
@@ -135,18 +260,26 @@ export function ExpoShell() {
   }, []);
 
   const bindPadButton = (vx: number, vz: number) => ({
-    onPointerDown: () => setJoystickVector({ x: vx, z: vz }),
+    onPointerDown: (e: React.PointerEvent) => {
+      e.preventDefault();
+      setJoystickVector({ x: vx, z: vz });
+    },
     onPointerUp: () => setJoystickVector({ x: 0, z: 0 }),
     onPointerLeave: () => setJoystickVector({ x: 0, z: 0 }),
     onPointerCancel: () => setJoystickVector({ x: 0, z: 0 }),
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
   });
 
   return (
     <div
       className="relative h-dvh w-screen overflow-hidden bg-[#EEF1F5]"
       data-state={drawerBooth ? 'booth-open' : mapExpanded ? 'map-open' : 'exploring'}
+      data-camera-mode={cameraMode}
+      data-walk-pad={showWalkPad ? 'on' : 'off'}
+      data-hud={showNavHud ? 'on' : 'off'}
+      data-radio={radioEnabled ? 'on' : 'off'}
     >
-      {/* Full-Viewport 3D Exhibition Canvas */}
+      {/* Full-Viewport 3D Exhibition Canvas (No Header for maximum vertical FOV) */}
       <main className="h-full w-full">
         <ExpoCanvas
           ref={canvasRef}
@@ -160,47 +293,49 @@ export function ExpoShell() {
         />
       </main>
 
-      {/* Top Bar (Compact 3-zone header, <=48px) */}
-      <header className="pointer-events-none fixed top-0 right-0 left-0 z-20 flex h-12 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 sm:px-6">
-        <span className="pointer-events-auto font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-          Forma Expo 2026
-        </span>
+      {/* Optional Navigation Telemetry HUD (Default OFF, toggled from Deck) */}
+      {showNavHud && !mapExpanded && !drawerBooth && !directoryOpen && (
+        <NavigationHud
+          attendee={telemetry.attendee}
+          remainingDistance={telemetry.remainingDistance}
+          activePath={telemetry.activePath}
+        />
+      )}
 
-        <div className="hidden items-center gap-4 text-xs font-medium text-slate-600 md:flex">
-          <span className="tabular-nums">
-            {visitedIds.length} / {BOOTH_SPECS.length} Booths Visited
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">
-            {bookmarkedSessionIds.length} Saved Sessions
-          </span>
-        </div>
-
-        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
-          <span className="text-xs font-medium text-slate-600 tabular-nums md:hidden">
-            {visitedIds.length}/{BOOTH_SPECS.length} Visited
-          </span>
-          <button
-            type="button"
-            onClick={() => setDirectoryOpen(true)}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
-          >
-            <List className="h-3.5 w-3.5" />
-            Directory
-          </button>
-        </div>
-      </header>
+      {/* Exhibition Radio On-Air Visual Indicator during announcements */}
+      {radioEnabled && !mapExpanded && !directoryOpen && (
+        <ExpoRadioBanner
+          spot={activeRadioSpot}
+          audioBlocked={audioBlocked}
+          hudVisible={showNavHud && !drawerBooth}
+          onUnlockAudio={handleUnlockAudio}
+          onOpenBooth={(boothId) => {
+            setSelectedBoothId(boothId);
+            setDrawerBoothId(boothId);
+          }}
+        />
+      )}
 
       {/* Proximity Action Prompt when standing near a booth entrance */}
       {nearbyBooth && !drawerBooth && !mapExpanded && !directoryOpen && (
-        <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2">
+        <div
+          className={`pointer-events-none fixed left-1/2 z-20 -translate-x-1/2 ${
+            activeRadioSpot
+              ? showNavHud
+                ? 'top-[138px] sm:top-20'
+                : 'top-20'
+              : showNavHud
+                ? 'top-[76px] sm:top-4'
+                : 'top-3 sm:top-4'
+          }`}
+        >
           <button
             type="button"
             onClick={() => {
               setSelectedBoothId(nearbyBooth.id);
               setDrawerBoothId(nearbyBooth.id);
             }}
-            className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white/95 px-4 py-2 text-xs font-semibold text-slate-900 shadow-md transition-transform active:scale-[0.98]"
+            className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white/92 px-4 py-2 text-xs font-semibold text-slate-900 shadow-md transition-transform active:scale-[0.98]"
           >
             <span
               className="h-2.5 w-2.5 rounded-sm"
@@ -215,18 +350,20 @@ export function ExpoShell() {
         </div>
       )}
 
-      {/* Optional Mobile Thumb Walk D-Pad (Bottom-Left) */}
+      {/* Translucent Glass Thumb Walk Pad (Default ON, subtle low-attention glass surface) */}
       {showWalkPad && !dockCollapsed && !mapExpanded && !drawerBooth && (
         <div
+          role="group"
           aria-label="Virtual Walk Pad"
-          className="pointer-events-auto fixed bottom-20 left-3 z-20 grid grid-cols-3 gap-1 rounded-2xl border border-slate-200 bg-white/95 p-1.5 shadow-lg sm:left-5"
+          onContextMenu={(e) => e.preventDefault()}
+          className="pointer-events-auto fixed bottom-[90px] left-3 z-20 grid grid-cols-3 gap-1 rounded-2xl border border-white/55 bg-white/25 p-1.5 shadow-sm backdrop-blur-md select-none touch-none sm:bottom-24 sm:left-5"
         >
           <div />
           <button
             type="button"
             aria-label="Walk forward"
             {...bindPadButton(0, -1)}
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-800 active:bg-sky-600 active:text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/45 bg-white/40 text-slate-800/85 transition-colors hover:bg-white/65 active:bg-sky-600/85 active:text-white sm:h-11 sm:w-11"
           >
             <ArrowUp className="h-4 w-4" />
           </button>
@@ -235,7 +372,7 @@ export function ExpoShell() {
             type="button"
             aria-label="Walk left"
             {...bindPadButton(-1, 0)}
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-800 active:bg-sky-600 active:text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/45 bg-white/40 text-slate-800/85 transition-colors hover:bg-white/65 active:bg-sky-600/85 active:text-white sm:h-11 sm:w-11"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
@@ -243,7 +380,7 @@ export function ExpoShell() {
             type="button"
             aria-label="Walk backward"
             {...bindPadButton(0, 1)}
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-800 active:bg-sky-600 active:text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/45 bg-white/40 text-slate-800/85 transition-colors hover:bg-white/65 active:bg-sky-600/85 active:text-white sm:h-11 sm:w-11"
           >
             <ArrowDown className="h-4 w-4" />
           </button>
@@ -251,16 +388,16 @@ export function ExpoShell() {
             type="button"
             aria-label="Walk right"
             {...bindPadButton(1, 0)}
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-800 active:bg-sky-600 active:text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/45 bg-white/40 text-slate-800/85 transition-colors hover:bg-white/65 active:bg-sky-600/85 active:text-white sm:h-11 sm:w-11"
           >
             <ArrowRight className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* Compact Live Radar Mini-Map (Bottom-Right above dock) */}
+      {/* Clickable Compact Live Radar Mini-Map (Bottom-Right above deck) */}
       {!dockCollapsed && !mapExpanded && !drawerBooth && (
-        <div className="pointer-events-none fixed right-3 bottom-20 z-20 sm:right-5">
+        <div className="pointer-events-none fixed right-3 bottom-[90px] z-20 sm:right-5 sm:bottom-24">
           <LiveNavMap
             attendee={telemetry.attendee}
             activePath={telemetry.activePath}
@@ -296,9 +433,9 @@ export function ExpoShell() {
         />
       )}
 
-      {/* Unified Collapsible Bottom Control Dock */}
+      {/* Unified Collapsible Bottom Control Deck (No Live Map button; includes Directory, Walk Pad toggle, HUD toggle, Radio toggle) */}
       <div
-        className={`pointer-events-none fixed right-0 bottom-2 left-0 z-20 flex flex-col items-center px-3 transition-transform duration-200 ${
+        className={`pointer-events-none fixed right-0 bottom-2 left-0 z-20 flex flex-col items-center px-2 transition-transform duration-200 sm:px-3 ${
           dockCollapsed ? 'translate-y-[calc(100%-32px)]' : 'translate-y-0'
         }`}
       >
@@ -323,16 +460,17 @@ export function ExpoShell() {
 
         <nav
           aria-label="Exhibition Controls"
-          className="pointer-events-auto flex w-full max-w-xl items-center justify-between gap-1 rounded-2xl border border-slate-200 bg-white/95 p-1 shadow-lg sm:p-1.5"
+          className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-0.5 rounded-2xl border border-slate-200 bg-white/95 p-1 shadow-lg sm:gap-1.5 sm:p-1.5"
         >
-          {/* Camera Mode Toggle */}
-          <div className="flex items-center gap-0.5 rounded-xl bg-slate-100 p-0.5 sm:gap-1">
+          {/* Camera Mode Toggle: First-Person Walk vs 3D Overview */}
+          <div className="flex shrink-0 items-center gap-0.5 rounded-xl bg-slate-100 p-0.5">
             <button
               type="button"
-              onClick={() => setCameraMode('follow')}
-              aria-pressed={cameraMode === 'follow'}
-              className={`flex min-h-[42px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:gap-1.5 sm:px-3 ${
-                cameraMode === 'follow'
+              onClick={() => setCameraMode('first-person')}
+              aria-pressed={cameraMode === 'first-person'}
+              aria-label="First-person walk view"
+              className={`flex min-h-[40px] items-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[42px] sm:px-3 sm:text-xs ${
+                cameraMode === 'first-person'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -344,50 +482,107 @@ export function ExpoShell() {
               type="button"
               onClick={() => setCameraMode('overview')}
               aria-pressed={cameraMode === 'overview'}
-              className={`flex min-h-[42px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:gap-1.5 sm:px-3 ${
+              aria-label="Overhead hall overview"
+              className={`flex min-h-[40px] items-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[42px] sm:px-3 sm:text-xs ${
                 cameraMode === 'overview'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Eye className="h-3.5 w-3.5 text-slate-600" />
-              Overview
+              <span className="sm:hidden">3D</span>
+              <span className="hidden sm:inline">Overview</span>
             </button>
           </div>
 
-          <div className="flex items-center gap-0.5 sm:gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            {/* Directory Button (Moved from removed header into deck) */}
             <button
               type="button"
-              onClick={() => setMapExpanded(true)}
-              className="flex min-h-[42px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 whitespace-nowrap sm:gap-1.5 sm:px-3"
+              onClick={() => setDirectoryOpen(true)}
+              aria-label="Open exhibitor directory"
+              className="flex min-h-[40px] items-center gap-1 rounded-xl bg-slate-900 px-2 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap sm:min-h-[42px] sm:px-3 sm:text-xs"
             >
-              <MapIcon className="h-4 w-4 text-sky-600" />
-              Live Map
+              <List className="h-3.5 w-3.5" />
+              <span className="sm:hidden">Dir</span>
+              <span className="hidden sm:inline">Directory</span>
             </button>
 
+            {/* Walk Pad Toggle Switch (Default ON, explicit switch UI so users recognize toggle state) */}
             <button
               type="button"
+              role="switch"
+              aria-checked={showWalkPad}
+              aria-label="Toggle walk pad"
               onClick={() => setShowWalkPad((v) => !v)}
-              aria-pressed={showWalkPad}
-              aria-label="Toggle thumb walk pad"
-              className={`flex min-h-[42px] min-w-[42px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:px-2.5 ${
+              className={`flex min-h-[40px] items-center gap-1 rounded-xl border px-1.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[42px] sm:gap-1.5 sm:px-2.5 sm:text-xs ${
                 showWalkPad
-                  ? 'bg-sky-50 text-sky-700'
-                  : 'text-slate-700 hover:bg-slate-100'
+                  ? 'border-sky-200 bg-sky-50 text-sky-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <Gamepad2 className="h-4 w-4" />
-              <span className="hidden sm:inline">Walk Pad</span>
+              <Gamepad2 className="hidden h-3.5 w-3.5 sm:inline" />
+              <span>Pad</span>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors sm:h-4 sm:w-7 ${
+                  showWalkPad ? 'bg-sky-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-xs transition-transform sm:h-3 sm:w-3 ${
+                    showWalkPad ? 'translate-x-3 sm:translate-x-3.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
             </button>
 
+            {/* Navigation HUD Toggle (Default OFF) */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showNavHud}
+              aria-label="Toggle navigation HUD"
+              onClick={() => setShowNavHud((v) => !v)}
+              className={`flex min-h-[40px] items-center gap-1 rounded-xl border px-1.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[42px] sm:px-2.5 sm:text-xs ${
+                showNavHud
+                  ? 'border-sky-200 bg-sky-50 text-sky-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Navigation2 className="h-3.5 w-3.5" />
+              <span>HUD</span>
+            </button>
+
+            {/* Exhibition Radio Toggle (Default ON) */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={radioEnabled}
+              aria-label="Toggle exhibition radio"
+              onClick={handleToggleRadio}
+              className={`flex min-h-[40px] items-center gap-1 rounded-xl border px-1.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[42px] sm:px-2.5 sm:text-xs ${
+                radioEnabled
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+              }`}
+            >
+              {radioEnabled ? (
+                <Radio className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">Radio</span>
+            </button>
+
+            {/* Recenter View */}
             <button
               type="button"
               onClick={() => {
-                setCameraMode('follow');
                 canvasRef.current?.resetCameraToAttendee();
               }}
-              aria-label="Recenter camera on attendee"
-              className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100"
+              aria-label="Recenter camera view"
+              className="flex min-h-[40px] min-w-[34px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100 sm:min-h-[42px] sm:min-w-[42px]"
             >
               <LocateFixed className="h-4 w-4" />
             </button>
